@@ -161,7 +161,7 @@ func (x *Collector) row(relation *pglogrepl.RelationMessage, tuple *pglogrepl.Tu
 	return &Row{metadata: tuple, relation: relation, registry: x.registry}
 }
 
-var _ pgx.CollectableRow = &Row{}
+var _ pgx.CollectableRow = (*Row)(nil)
 
 // Row adapts a pgoutput TupleData to pgx.CollectableRow, so handlers can
 // decode replicated values with pgx.RowTo / pgx.RowToStructByName.
