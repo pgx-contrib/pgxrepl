@@ -3,6 +3,7 @@ package pgxrepl
 import (
 	"context"
 	"encoding/binary"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -22,12 +23,30 @@ type spyHandler struct {
 	truncates []*TruncateOperation
 }
 
-func (s *spyHandler) HandleBegin(op *BeginOperation) error       { s.begins = append(s.begins, op); return nil }
-func (s *spyHandler) HandleCommit(op *CommitOperation) error     { s.commits = append(s.commits, op); return nil }
-func (s *spyHandler) HandleInsert(op *InsertOperation) error     { s.inserts = append(s.inserts, op); return nil }
-func (s *spyHandler) HandleUpdate(op *UpdateOperation) error     { s.updates = append(s.updates, op); return nil }
-func (s *spyHandler) HandleDelete(op *DeleteOperation) error     { s.deletes = append(s.deletes, op); return nil }
-func (s *spyHandler) HandleTruncate(op *TruncateOperation) error { s.truncates = append(s.truncates, op); return nil }
+func (s *spyHandler) HandleBegin(_ context.Context, op *BeginOperation) error {
+	s.begins = append(s.begins, op)
+	return nil
+}
+func (s *spyHandler) HandleCommit(_ context.Context, op *CommitOperation) error {
+	s.commits = append(s.commits, op)
+	return nil
+}
+func (s *spyHandler) HandleInsert(_ context.Context, op *InsertOperation) error {
+	s.inserts = append(s.inserts, op)
+	return nil
+}
+func (s *spyHandler) HandleUpdate(_ context.Context, op *UpdateOperation) error {
+	s.updates = append(s.updates, op)
+	return nil
+}
+func (s *spyHandler) HandleDelete(_ context.Context, op *DeleteOperation) error {
+	s.deletes = append(s.deletes, op)
+	return nil
+}
+func (s *spyHandler) HandleTruncate(_ context.Context, op *TruncateOperation) error {
+	s.truncates = append(s.truncates, op)
+	return nil
+}
 
 // encodeRelation builds a pgoutput RelationMessage ('R').
 func encodeRelation(id uint32, ns, name string, cols []pglogrepl.RelationMessageColumn) []byte {
@@ -124,24 +143,64 @@ func encodeTruncate(opts uint8, relIDs ...uint32) []byte {
 }
 
 var _ = Describe("Unit", func() {
-	Describe("Broker validation", func() {
+	Describe("Broker validation and options", func() {
 		ctx := context.Background()
 
 		It("returns errors on nil receiver, nil Conn, nil Handler, or empty Slot/Publication", func() {
 			var nilBroker *Broker
 			Expect(nilBroker.Run(ctx)).To(MatchError(ContainSubstring("broker is nil")))
 
-			b := &Broker{}
+			b := NewBroker(nil, nil)
 			Expect(b.Run(ctx)).To(MatchError(ContainSubstring("connection is nil")))
 
-			b.Conn = &pgconn.PgConn{}
+			b = NewBroker(&pgconn.PgConn{}, nil)
 			Expect(b.Run(ctx)).To(MatchError(ContainSubstring("handler is nil")))
 
-			b.Handler = &spyHandler{}
+			b = NewBroker(&pgconn.PgConn{}, &spyHandler{})
 			Expect(b.Run(ctx)).To(MatchError(ContainSubstring("slot name is empty")))
 
-			b.Slot = "s"
+			b = NewBroker(&pgconn.PgConn{}, &spyHandler{}, WithSlot("s"))
 			Expect(b.Run(ctx)).To(MatchError(ContainSubstring("publication name is empty")))
+		})
+
+		It("applies functional options and ignores nil/invalid option values", func() {
+			logger := slog.Default()
+			b := NewBroker(
+				&pgconn.PgConn{},
+				NoopHandler{},
+				nil,
+				WithSlot("slot1"),
+				WithPublication("pub1"),
+				WithStatusInterval(5*time.Second),
+				WithStatusInterval(0),
+				WithProtoVersion(2),
+				WithProtoVersion(0),
+				WithStartLSN(42),
+				WithLogger(logger),
+				WithLogger(nil),
+				WithIgnoreUnknownMessages(true),
+			)
+			cfg := b.cfg()
+			Expect(cfg.slot).To(Equal("slot1"))
+			Expect(cfg.publication).To(Equal("pub1"))
+			Expect(cfg.statusInterval).To(Equal(5 * time.Second))
+			Expect(cfg.protoVersion).To(Equal(uint(2)))
+			Expect(cfg.startLSN).To(Equal(pglogrepl.LSN(42)))
+			Expect(cfg.logger).To(Equal(logger))
+			Expect(cfg.ignoreUnknownMessages).To(BeTrue())
+
+			dropCfg := newDropSlotConfig(nil, WithWait(false))
+			Expect(dropCfg.wait).To(BeFalse())
+		})
+
+		It("NoopHandler methods all return nil", func() {
+			var h NoopHandler
+			Expect(h.HandleBegin(ctx, &BeginOperation{})).To(Succeed())
+			Expect(h.HandleCommit(ctx, &CommitOperation{})).To(Succeed())
+			Expect(h.HandleInsert(ctx, &InsertOperation{})).To(Succeed())
+			Expect(h.HandleUpdate(ctx, &UpdateOperation{})).To(Succeed())
+			Expect(h.HandleDelete(ctx, &DeleteOperation{})).To(Succeed())
+			Expect(h.HandleTruncate(ctx, &TruncateOperation{})).To(Succeed())
 		})
 	})
 
@@ -195,26 +254,27 @@ var _ = Describe("Unit", func() {
 				{Flags: 1, Name: "id", DataType: pgtype.Int4OID, TypeModifier: -1},
 				{Flags: 0, Name: "bio", DataType: pgtype.TextOID, TypeModifier: -1},
 			})
-			Expect(c.Collect(rel)).To(Succeed())
+			Expect(c.Collect(context.Background(), rel)).To(Succeed())
 		})
 
 		It("guards nil collector and nil handler", func() {
 			var nilCol *Collector
-			Expect(nilCol.Collect(nil)).To(MatchError(ContainSubstring("collector is nil")))
+			Expect(nilCol.Collect(context.Background(), nil)).To(MatchError(ContainSubstring("collector is nil")))
 
 			noHandler := &Collector{}
-			Expect(noHandler.Collect(nil)).To(MatchError(ContainSubstring("handler is nil")))
+			Expect(noHandler.Collect(context.Background(), nil)).To(MatchError(ContainSubstring("handler is nil")))
 		})
 
 		It("dispatches Begin, Insert, Update, Delete, Truncate, and Commit", func() {
+			ctx := context.Background()
 			now := time.Now().UTC().Truncate(time.Microsecond)
 
-			Expect(c.Collect(encodeBegin(10, now, 7))).To(Succeed())
-			Expect(c.Collect(encodeInsert(1001, []pglogrepl.TupleDataColumn{
+			Expect(c.Collect(ctx, encodeBegin(10, now, 7))).To(Succeed())
+			Expect(c.Collect(ctx, encodeInsert(1001, []pglogrepl.TupleDataColumn{
 				{DataType: pglogrepl.TupleDataTypeText, Data: []byte("42")},
 				{DataType: pglogrepl.TupleDataTypeText, Data: []byte("alice")},
 			}))).To(Succeed())
-			Expect(c.Collect(encodeUpdate(1001,
+			Expect(c.Collect(ctx, encodeUpdate(1001,
 				[]pglogrepl.TupleDataColumn{
 					{DataType: pglogrepl.TupleDataTypeText, Data: []byte("42")},
 					{DataType: pglogrepl.TupleDataTypeText, Data: []byte("alice")},
@@ -224,12 +284,12 @@ var _ = Describe("Unit", func() {
 					{DataType: pglogrepl.TupleDataTypeNull},
 				},
 			))).To(Succeed())
-			Expect(c.Collect(encodeDelete(1001, []pglogrepl.TupleDataColumn{
+			Expect(c.Collect(ctx, encodeDelete(1001, []pglogrepl.TupleDataColumn{
 				{DataType: pglogrepl.TupleDataTypeText, Data: []byte("42")},
 				{DataType: pglogrepl.TupleDataTypeNull},
 			}))).To(Succeed())
-			Expect(c.Collect(encodeTruncate(pglogrepl.TruncateOptionCascade|pglogrepl.TruncateOptionRestartIdentity, 1001))).To(Succeed())
-			Expect(c.Collect(encodeCommit(10, 20, now))).To(Succeed())
+			Expect(c.Collect(ctx, encodeTruncate(pglogrepl.TruncateOptionCascade|pglogrepl.TruncateOptionRestartIdentity, 1001))).To(Succeed())
+			Expect(c.Collect(ctx, encodeCommit(10, 20, now))).To(Succeed())
 
 			Expect(h.begins).To(HaveLen(1))
 			Expect(h.begins[0].XID).To(Equal(uint32(7)))
@@ -258,7 +318,7 @@ var _ = Describe("Unit", func() {
 		})
 
 		It("returns ErrUnchangedToast instead of silently decoding unchanged TOASTed columns as NULL", func() {
-			Expect(c.Collect(encodeUpdate(1001, nil, []pglogrepl.TupleDataColumn{
+			Expect(c.Collect(context.Background(), encodeUpdate(1001, nil, []pglogrepl.TupleDataColumn{
 				{DataType: pglogrepl.TupleDataTypeText, Data: []byte("42")},
 				{DataType: pglogrepl.TupleDataTypeToast},
 			}))).To(Succeed())
@@ -279,7 +339,7 @@ var _ = Describe("Unit", func() {
 		})
 
 		It("returns an error when relation ID is unknown", func() {
-			err := c.Collect(encodeInsert(9999, []pglogrepl.TupleDataColumn{
+			err := c.Collect(context.Background(), encodeInsert(9999, []pglogrepl.TupleDataColumn{
 				{DataType: pglogrepl.TupleDataTypeText, Data: []byte("1")},
 			}))
 			Expect(err).To(MatchError(ContainSubstring("relation 9999 not found")))

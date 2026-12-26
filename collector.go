@@ -1,6 +1,7 @@
 package pgxrepl
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -20,14 +21,39 @@ var ErrUnchangedToast = errors.New("pgxrepl: column is an unchanged TOASTed valu
 // WAL order on a single goroutine. Returning a non-nil error aborts the
 // broker loop; the slot's confirmed LSN is only advanced after HandleCommit
 // returns nil, so a failed event replays on restart.
+//
+// Embed [NoopHandler] to implement only the event methods you need.
 type Handler interface {
-	HandleBegin(*BeginOperation) error
-	HandleCommit(*CommitOperation) error
-	HandleInsert(*InsertOperation) error
-	HandleUpdate(*UpdateOperation) error
-	HandleDelete(*DeleteOperation) error
-	HandleTruncate(*TruncateOperation) error
+	HandleBegin(ctx context.Context, op *BeginOperation) error
+	HandleCommit(ctx context.Context, op *CommitOperation) error
+	HandleInsert(ctx context.Context, op *InsertOperation) error
+	HandleUpdate(ctx context.Context, op *UpdateOperation) error
+	HandleDelete(ctx context.Context, op *DeleteOperation) error
+	HandleTruncate(ctx context.Context, op *TruncateOperation) error
 }
+
+var _ Handler = (*NoopHandler)(nil)
+
+// NoopHandler is an embeddable [Handler] whose methods are no-ops returning nil.
+type NoopHandler struct{}
+
+// HandleBegin implements [Handler].
+func (NoopHandler) HandleBegin(context.Context, *BeginOperation) error { return nil }
+
+// HandleCommit implements [Handler].
+func (NoopHandler) HandleCommit(context.Context, *CommitOperation) error { return nil }
+
+// HandleInsert implements [Handler].
+func (NoopHandler) HandleInsert(context.Context, *InsertOperation) error { return nil }
+
+// HandleUpdate implements [Handler].
+func (NoopHandler) HandleUpdate(context.Context, *UpdateOperation) error { return nil }
+
+// HandleDelete implements [Handler].
+func (NoopHandler) HandleDelete(context.Context, *DeleteOperation) error { return nil }
+
+// HandleTruncate implements [Handler].
+func (NoopHandler) HandleTruncate(context.Context, *TruncateOperation) error { return nil }
 
 // BeginOperation marks the start of a transaction.
 type BeginOperation struct {
@@ -74,13 +100,14 @@ type TruncateOperation struct {
 
 // Collector decodes pgoutput WAL payloads into handler calls.
 type Collector struct {
-	relations map[uint32]*pglogrepl.RelationMessage
-	registry  *pgtype.Map
-	handler   Handler
+	relations             map[uint32]*pglogrepl.RelationMessage
+	registry              *pgtype.Map
+	handler               Handler
+	ignoreUnknownMessages bool
 }
 
 // Collect parses a WAL payload and dispatches to the handler.
-func (x *Collector) Collect(data []byte) error {
+func (x *Collector) Collect(ctx context.Context, data []byte) error {
 	if x == nil {
 		return errors.New("pgxrepl: collector is nil")
 	}
@@ -103,13 +130,13 @@ func (x *Collector) Collect(data []byte) error {
 	case *pglogrepl.RelationMessage:
 		x.relations[m.RelationID] = m
 	case *pglogrepl.BeginMessage:
-		return x.handler.HandleBegin(&BeginOperation{
+		return x.handler.HandleBegin(ctx, &BeginOperation{
 			XID:        m.Xid,
 			FinalLSN:   m.FinalLSN,
 			CommitTime: m.CommitTime,
 		})
 	case *pglogrepl.CommitMessage:
-		return x.handler.HandleCommit(&CommitOperation{
+		return x.handler.HandleCommit(ctx, &CommitOperation{
 			CommitLSN:         m.CommitLSN,
 			TransactionEndLSN: m.TransactionEndLSN,
 			CommitTime:        m.CommitTime,
@@ -119,7 +146,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleInsert(&InsertOperation{
+		return x.handler.HandleInsert(ctx, &InsertOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			NewRow:    x.row(relation, m.Tuple),
 		})
@@ -128,7 +155,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleUpdate(&UpdateOperation{
+		return x.handler.HandleUpdate(ctx, &UpdateOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			NewRow:    x.row(relation, m.NewTuple),
 			OldRow:    x.row(relation, m.OldTuple),
@@ -138,7 +165,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleDelete(&DeleteOperation{
+		return x.handler.HandleDelete(ctx, &DeleteOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			OldRow:    x.row(relation, m.OldTuple),
 		})
@@ -151,7 +178,7 @@ func (x *Collector) Collect(data []byte) error {
 			}
 			names = append(names, pgx.Identifier{relation.Namespace, relation.RelationName})
 		}
-		return x.handler.HandleTruncate(&TruncateOperation{
+		return x.handler.HandleTruncate(ctx, &TruncateOperation{
 			TableNames:      names,
 			Cascade:         m.Option&pglogrepl.TruncateOptionCascade != 0,
 			RestartIdentity: m.Option&pglogrepl.TruncateOptionRestartIdentity != 0,
@@ -159,6 +186,9 @@ func (x *Collector) Collect(data []byte) error {
 	case *pglogrepl.TypeMessage, *pglogrepl.OriginMessage:
 		// Not exposed to the handler; see README non-goals.
 	default:
+		if x.ignoreUnknownMessages {
+			return nil
+		}
 		return fmt.Errorf("pgxrepl: unsupported pgoutput message: %T", m)
 	}
 

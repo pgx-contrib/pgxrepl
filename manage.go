@@ -31,8 +31,9 @@ func CreateSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 	return err
 }
 
-// DropSlot drops a replication slot.
-func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
+// DropSlot drops a replication slot. By default it waits until the slot is
+// inactive; pass [WithWait](false) to fail immediately if the slot is active.
+func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string, opts ...DropSlotOption) error {
 	if conn == nil {
 		return errors.New("pgxrepl: connection is nil")
 	}
@@ -40,11 +41,13 @@ func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 		return errors.New("pgxrepl: slot name is empty")
 	}
 
+	cfg := newDropSlotConfig(opts...)
+
 	return pglogrepl.DropReplicationSlot(
 		ctx,
 		conn,
 		name,
-		pglogrepl.DropReplicationSlotOptions{Wait: true},
+		pglogrepl.DropReplicationSlotOptions{Wait: cfg.wait},
 	)
 }
 

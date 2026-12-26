@@ -1,3 +1,5 @@
+// Package pgxrepl provides a logical replication consumer for pgx v5 using the
+// PostgreSQL pgoutput protocol.
 package pgxrepl
 
 import (
@@ -11,21 +13,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Broker runs the replication loop. It starts streaming from Slot using
-// Publication, decodes WAL payloads, and dispatches them to Handler.
+// Broker runs the replication loop. It starts streaming from a logical
+// replication slot using a publication, decodes WAL payloads, and dispatches
+// them to a [Handler].
 //
-// The slot's confirmed flush LSN advances only after Handler.HandleCommit
+// The slot's confirmed flush LSN advances only after [Handler.HandleCommit]
 // returns nil, so a failed transaction replays on restart.
 type Broker struct {
-	// Conn is an open replication connection (opened with
-	// "?replication=database" in the connection string).
-	Conn *pgconn.PgConn
-	// Handler receives decoded operations.
-	Handler Handler
-	// Slot is the logical replication slot name (see CreateSlot).
-	Slot string
-	// Publication is the publication name (see CreatePublication).
-	Publication string
+	conn    *pgconn.PgConn
+	handler Handler
+	config  *config
+}
+
+// NewBroker creates a new [Broker] configured with opts.
+func NewBroker(conn *pgconn.PgConn, handler Handler, opts ...Option) *Broker {
+	return &Broker{
+		conn:    conn,
+		handler: handler,
+		config:  newConfig(opts...),
+	}
+}
+
+func (x *Broker) cfg() *config {
+	if x.config != nil {
+		return x.config
+	}
+	return defaultConfig()
 }
 
 // Run blocks until ctx is canceled or a handler/connection error occurs.
@@ -33,32 +46,49 @@ func (x *Broker) Run(ctx context.Context) error {
 	if x == nil {
 		return errors.New("pgxrepl: broker is nil")
 	}
-	if x.Conn == nil {
+	if x.conn == nil {
 		return errors.New("pgxrepl: replication connection is nil")
 	}
-	if x.Handler == nil {
+	if x.handler == nil {
 		return errors.New("pgxrepl: handler is nil")
 	}
-	if x.Slot == "" {
+
+	cfg := x.cfg()
+	if cfg.slot == "" {
 		return errors.New("pgxrepl: slot name is empty")
 	}
-	if x.Publication == "" {
+	if cfg.publication == "" {
 		return errors.New("pgxrepl: publication name is empty")
 	}
 
-	ack := &ackingHandler{Handler: x.Handler}
+	ack := &ackingHandler{Handler: x.handler}
 
 	collector := &Collector{
-		handler:   ack,
-		relations: map[uint32]*pglogrepl.RelationMessage{},
-		registry:  pgtype.NewMap(),
+		handler:               ack,
+		relations:             map[uint32]*pglogrepl.RelationMessage{},
+		registry:              pgtype.NewMap(),
+		ignoreUnknownMessages: cfg.ignoreUnknownMessages,
 	}
 
-	connector := &Connector{conn: x.Conn}
+	connector := &Connector{
+		conn:           x.conn,
+		statusInterval: cfg.statusInterval,
+		protoVersion:   cfg.protoVersion,
+		startLSN:       cfg.startLSN,
+	}
 	ack.connector = connector
 
-	if err := connector.Start(ctx, x.Slot, x.Publication); err != nil {
+	if err := connector.Start(ctx, cfg.slot, cfg.publication); err != nil {
 		return err
+	}
+
+	if cfg.logger != nil {
+		cfg.logger.InfoContext(ctx, "pgxrepl: started logical replication",
+			"slot", cfg.slot,
+			"publication", cfg.publication,
+			"proto_version", cfg.protoVersion,
+			"start_lsn", cfg.startLSN.String(),
+		)
 	}
 
 	for {
@@ -99,7 +129,7 @@ func (x *Broker) Run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err = collector.Collect(data.WALData); err != nil {
+			if err = collector.Collect(ctx, data.WALData); err != nil {
 				return err
 			}
 		}
@@ -113,8 +143,8 @@ type ackingHandler struct {
 	connector *Connector
 }
 
-func (h *ackingHandler) HandleCommit(op *CommitOperation) error {
-	if err := h.Handler.HandleCommit(op); err != nil {
+func (h *ackingHandler) HandleCommit(ctx context.Context, op *CommitOperation) error {
+	if err := h.Handler.HandleCommit(ctx, op); err != nil {
 		return err
 	}
 	h.connector.Ack(op.TransactionEndLSN)

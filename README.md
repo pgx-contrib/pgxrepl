@@ -38,11 +38,11 @@ import (
     "github.com/pgx-contrib/pgxrepl"
 )
 
-type Logger struct{}
+type Logger struct {
+    pgxrepl.NoopHandler
+}
 
-func (Logger) HandleBegin(op *pgxrepl.BeginOperation) error    { return nil }
-func (Logger) HandleCommit(op *pgxrepl.CommitOperation) error  { return nil }
-func (Logger) HandleInsert(op *pgxrepl.InsertOperation) error {
+func (Logger) HandleInsert(ctx context.Context, op *pgxrepl.InsertOperation) error {
     var id int
     var name string
     if err := op.NewRow.Scan(&id, &name); err != nil {
@@ -51,9 +51,6 @@ func (Logger) HandleInsert(op *pgxrepl.InsertOperation) error {
     // ... forward to your sink
     return nil
 }
-func (Logger) HandleUpdate(op *pgxrepl.UpdateOperation) error     { return nil }
-func (Logger) HandleDelete(op *pgxrepl.DeleteOperation) error     { return nil }
-func (Logger) HandleTruncate(op *pgxrepl.TruncateOperation) error { return nil }
 
 func main() {
     ctx := context.Background()
@@ -74,12 +71,12 @@ func main() {
     must(pgxrepl.CreateSlot(ctx, repl, "users_slot"))
 
     // 3. Run the broker.
-    broker := &pgxrepl.Broker{
-        Conn:        repl,
-        Handler:     Logger{},
-        Slot:        "users_slot",
-        Publication: "users_pub",
-    }
+    broker := pgxrepl.NewBroker(
+        repl,
+        Logger{},
+        pgxrepl.WithSlot("users_slot"),
+        pgxrepl.WithPublication("users_pub"),
+    )
     must(broker.Run(ctx))
 }
 
