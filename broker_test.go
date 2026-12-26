@@ -202,12 +202,12 @@ func (r *recorder) inserts() []*pgxrepl.InsertOperation {
 	return out
 }
 
-func (r *recorder) HandleBegin(op *pgxrepl.BeginOperation) error       { return r.record(op) }
-func (r *recorder) HandleCommit(op *pgxrepl.CommitOperation) error     { return r.record(op) }
-func (r *recorder) HandleInsert(op *pgxrepl.InsertOperation) error     { return r.record(op) }
-func (r *recorder) HandleUpdate(op *pgxrepl.UpdateOperation) error     { return r.record(op) }
-func (r *recorder) HandleDelete(op *pgxrepl.DeleteOperation) error     { return r.record(op) }
-func (r *recorder) HandleTruncate(op *pgxrepl.TruncateOperation) error { return r.record(op) }
+func (r *recorder) HandleBegin(_ context.Context, op *pgxrepl.BeginOperation) error       { return r.record(op) }
+func (r *recorder) HandleCommit(_ context.Context, op *pgxrepl.CommitOperation) error     { return r.record(op) }
+func (r *recorder) HandleInsert(_ context.Context, op *pgxrepl.InsertOperation) error     { return r.record(op) }
+func (r *recorder) HandleUpdate(_ context.Context, op *pgxrepl.UpdateOperation) error     { return r.record(op) }
+func (r *recorder) HandleDelete(_ context.Context, op *pgxrepl.DeleteOperation) error     { return r.record(op) }
+func (r *recorder) HandleTruncate(_ context.Context, op *pgxrepl.TruncateOperation) error { return r.record(op) }
 
 func replConfig(dsn string) *pgconn.Config {
 	cfg, err := pgconn.ParseConfig(dsn)
@@ -241,7 +241,7 @@ func mustExec(ctx context.Context, pool *pgxpool.Pool, sql string) {
 func startBroker(parent context.Context, dsn, name string, h pgxrepl.Handler) (stop func()) {
 	ctx, cancel := context.WithCancel(parent)
 	conn := mustReplConn(ctx, dsn)
-	b := &pgxrepl.Broker{Conn: conn, Handler: h, Slot: name, Publication: name}
+	b := pgxrepl.NewBroker(conn, h, pgxrepl.WithSlot(name), pgxrepl.WithPublication(name))
 	done := make(chan struct{})
 	go func() {
 		_ = b.Run(ctx)
@@ -263,6 +263,6 @@ func runBrokerFor(parent context.Context, dsn, name string, h pgxrepl.Handler, t
 		return err
 	}
 	defer conn.Close(context.Background())
-	b := &pgxrepl.Broker{Conn: conn, Handler: h, Slot: name, Publication: name}
+	b := pgxrepl.NewBroker(conn, h, pgxrepl.WithSlot(name), pgxrepl.WithPublication(name))
 	return b.Run(ctx)
 }

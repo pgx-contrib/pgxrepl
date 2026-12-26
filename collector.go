@@ -1,6 +1,8 @@
 package pgxrepl
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,18 +12,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// ErrUnchangedToast is returned by Row.Scan and Row.Values when a column
+// carries pgoutput's unchanged TOASTed sentinel ('u'), preventing it from
+// being silently decoded as SQL NULL.
+var ErrUnchangedToast = errors.New("pgxrepl: column is an unchanged TOASTed value")
+
 // Handler receives decoded replication events. Every method is called in
 // WAL order on a single goroutine. Returning a non-nil error aborts the
 // broker loop; the slot's confirmed LSN is only advanced after HandleCommit
 // returns nil, so a failed event replays on restart.
+//
+// Embed [NoopHandler] to implement only the event methods you need.
 type Handler interface {
-	HandleBegin(*BeginOperation) error
-	HandleCommit(*CommitOperation) error
-	HandleInsert(*InsertOperation) error
-	HandleUpdate(*UpdateOperation) error
-	HandleDelete(*DeleteOperation) error
-	HandleTruncate(*TruncateOperation) error
+	HandleBegin(ctx context.Context, op *BeginOperation) error
+	HandleCommit(ctx context.Context, op *CommitOperation) error
+	HandleInsert(ctx context.Context, op *InsertOperation) error
+	HandleUpdate(ctx context.Context, op *UpdateOperation) error
+	HandleDelete(ctx context.Context, op *DeleteOperation) error
+	HandleTruncate(ctx context.Context, op *TruncateOperation) error
 }
+
+var _ Handler = (*NoopHandler)(nil)
+
+// NoopHandler is an embeddable [Handler] whose methods are no-ops returning nil.
+type NoopHandler struct{}
+
+// HandleBegin implements [Handler].
+func (NoopHandler) HandleBegin(context.Context, *BeginOperation) error { return nil }
+
+// HandleCommit implements [Handler].
+func (NoopHandler) HandleCommit(context.Context, *CommitOperation) error { return nil }
+
+// HandleInsert implements [Handler].
+func (NoopHandler) HandleInsert(context.Context, *InsertOperation) error { return nil }
+
+// HandleUpdate implements [Handler].
+func (NoopHandler) HandleUpdate(context.Context, *UpdateOperation) error { return nil }
+
+// HandleDelete implements [Handler].
+func (NoopHandler) HandleDelete(context.Context, *DeleteOperation) error { return nil }
+
+// HandleTruncate implements [Handler].
+func (NoopHandler) HandleTruncate(context.Context, *TruncateOperation) error { return nil }
 
 // BeginOperation marks the start of a transaction.
 type BeginOperation struct {
@@ -68,13 +100,27 @@ type TruncateOperation struct {
 
 // Collector decodes pgoutput WAL payloads into handler calls.
 type Collector struct {
-	relations map[uint32]*pglogrepl.RelationMessage
-	registry  *pgtype.Map
-	handler   Handler
+	relations             map[uint32]*pglogrepl.RelationMessage
+	registry              *pgtype.Map
+	handler               Handler
+	ignoreUnknownMessages bool
 }
 
 // Collect parses a WAL payload and dispatches to the handler.
-func (x *Collector) Collect(data []byte) error {
+func (x *Collector) Collect(ctx context.Context, data []byte) error {
+	if x == nil {
+		return errors.New("pgxrepl: collector is nil")
+	}
+	if x.handler == nil {
+		return errors.New("pgxrepl: handler is nil")
+	}
+	if x.relations == nil {
+		x.relations = map[uint32]*pglogrepl.RelationMessage{}
+	}
+	if x.registry == nil {
+		x.registry = pgtype.NewMap()
+	}
+
 	payload, err := pglogrepl.Parse(data)
 	if err != nil {
 		return err
@@ -84,13 +130,13 @@ func (x *Collector) Collect(data []byte) error {
 	case *pglogrepl.RelationMessage:
 		x.relations[m.RelationID] = m
 	case *pglogrepl.BeginMessage:
-		return x.handler.HandleBegin(&BeginOperation{
+		return x.handler.HandleBegin(ctx, &BeginOperation{
 			XID:        m.Xid,
 			FinalLSN:   m.FinalLSN,
 			CommitTime: m.CommitTime,
 		})
 	case *pglogrepl.CommitMessage:
-		return x.handler.HandleCommit(&CommitOperation{
+		return x.handler.HandleCommit(ctx, &CommitOperation{
 			CommitLSN:         m.CommitLSN,
 			TransactionEndLSN: m.TransactionEndLSN,
 			CommitTime:        m.CommitTime,
@@ -100,7 +146,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleInsert(&InsertOperation{
+		return x.handler.HandleInsert(ctx, &InsertOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			NewRow:    x.row(relation, m.Tuple),
 		})
@@ -109,7 +155,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleUpdate(&UpdateOperation{
+		return x.handler.HandleUpdate(ctx, &UpdateOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			NewRow:    x.row(relation, m.NewTuple),
 			OldRow:    x.row(relation, m.OldTuple),
@@ -119,7 +165,7 @@ func (x *Collector) Collect(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return x.handler.HandleDelete(&DeleteOperation{
+		return x.handler.HandleDelete(ctx, &DeleteOperation{
 			TableName: pgx.Identifier{relation.Namespace, relation.RelationName},
 			OldRow:    x.row(relation, m.OldTuple),
 		})
@@ -132,7 +178,7 @@ func (x *Collector) Collect(data []byte) error {
 			}
 			names = append(names, pgx.Identifier{relation.Namespace, relation.RelationName})
 		}
-		return x.handler.HandleTruncate(&TruncateOperation{
+		return x.handler.HandleTruncate(ctx, &TruncateOperation{
 			TableNames:      names,
 			Cascade:         m.Option&pglogrepl.TruncateOptionCascade != 0,
 			RestartIdentity: m.Option&pglogrepl.TruncateOptionRestartIdentity != 0,
@@ -140,6 +186,9 @@ func (x *Collector) Collect(data []byte) error {
 	case *pglogrepl.TypeMessage, *pglogrepl.OriginMessage:
 		// Not exposed to the handler; see README non-goals.
 	default:
+		if x.ignoreUnknownMessages {
+			return nil
+		}
 		return fmt.Errorf("pgxrepl: unsupported pgoutput message: %T", m)
 	}
 
@@ -161,7 +210,7 @@ func (x *Collector) row(relation *pglogrepl.RelationMessage, tuple *pglogrepl.Tu
 	return &Row{metadata: tuple, relation: relation, registry: x.registry}
 }
 
-var _ pgx.CollectableRow = &Row{}
+var _ pgx.CollectableRow = (*Row)(nil)
 
 // Row adapts a pgoutput TupleData to pgx.CollectableRow, so handlers can
 // decode replicated values with pgx.RowTo / pgx.RowToStructByName.
@@ -171,9 +220,22 @@ type Row struct {
 	registry *pgtype.Map
 }
 
+// IsUnchangedToast reports whether the column at index carries pgoutput's
+// unchanged TOASTed value sentinel ('u').
+func (r *Row) IsUnchangedToast(index int) bool {
+	if r == nil || r.metadata == nil || index < 0 || index >= len(r.metadata.Columns) {
+		return false
+	}
+	return r.metadata.Columns[index].DataType == pglogrepl.TupleDataTypeToast
+}
+
 // Values implements pgx.CollectableRow.
 func (r *Row) Values() ([]any, error) {
-	values := make([]any, r.metadata.ColumnNum)
+	if r == nil || r.metadata == nil {
+		return nil, errors.New("pgxrepl: row is nil")
+	}
+
+	values := make([]any, len(r.metadata.Columns))
 	if err := r.Scan(values...); err != nil {
 		return nil, err
 	}
@@ -182,24 +244,42 @@ func (r *Row) Values() ([]any, error) {
 
 // RawValues implements pgx.CollectableRow.
 func (r *Row) RawValues() [][]byte {
-	values := make([][]byte, r.metadata.ColumnNum)
+	if r == nil || r.metadata == nil {
+		return nil
+	}
+
+	values := make([][]byte, len(r.metadata.Columns))
 	for index, column := range r.metadata.Columns {
-		values[index] = column.Data
+		switch column.DataType {
+		case pglogrepl.TupleDataTypeNull, pglogrepl.TupleDataTypeToast:
+			values[index] = nil
+		default:
+			values[index] = column.Data
+		}
 	}
 	return values
 }
 
 // FieldDescriptions implements pgx.CollectableRow.
 func (r *Row) FieldDescriptions() []pgconn.FieldDescription {
-	fields := make([]pgconn.FieldDescription, 0, len(r.metadata.Columns))
-	for index := range r.metadata.Columns {
+	if r == nil || r.metadata == nil || r.relation == nil {
+		return nil
+	}
+
+	n := min(len(r.metadata.Columns), len(r.relation.Columns))
+	fields := make([]pgconn.FieldDescription, 0, n)
+	for index := 0; index < n; index++ {
 		column := r.relation.Columns[index]
+		format := int16(pgtype.TextFormatCode)
+		if r.metadata.Columns[index].DataType == pglogrepl.TupleDataTypeBinary {
+			format = pgtype.BinaryFormatCode
+		}
 		fields = append(fields, pgconn.FieldDescription{
 			Name:         column.Name,
 			DataTypeOID:  column.DataType,
 			TypeModifier: column.TypeModifier,
 			TableOID:     r.relation.RelationID,
-			Format:       pgtype.TextFormatCode,
+			Format:       format,
 		})
 	}
 	return fields
@@ -207,5 +287,19 @@ func (r *Row) FieldDescriptions() []pgconn.FieldDescription {
 
 // Scan implements pgx.CollectableRow.
 func (r *Row) Scan(values ...any) error {
+	if r == nil || r.metadata == nil {
+		return errors.New("pgxrepl: row is nil")
+	}
+
+	for index, column := range r.metadata.Columns {
+		if column.DataType == pglogrepl.TupleDataTypeToast {
+			name := ""
+			if r.relation != nil && index < len(r.relation.Columns) {
+				name = r.relation.Columns[index].Name
+			}
+			return fmt.Errorf("%w: column %q (index %d)", ErrUnchangedToast, name, index)
+		}
+	}
+
 	return pgx.ScanRow(r.registry, r.FieldDescriptions(), r.RawValues(), values...)
 }
