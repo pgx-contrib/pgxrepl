@@ -1,6 +1,7 @@
 package pgxrepl
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// ErrUnchangedToast is returned by Row.Scan and Row.Values when a column
+// carries pgoutput's unchanged TOASTed sentinel ('u'), preventing it from
+// being silently decoded as SQL NULL.
+var ErrUnchangedToast = errors.New("pgxrepl: column is an unchanged TOASTed value")
 
 // Handler receives decoded replication events. Every method is called in
 // WAL order on a single goroutine. Returning a non-nil error aborts the
@@ -75,6 +81,19 @@ type Collector struct {
 
 // Collect parses a WAL payload and dispatches to the handler.
 func (x *Collector) Collect(data []byte) error {
+	if x == nil {
+		return errors.New("pgxrepl: collector is nil")
+	}
+	if x.handler == nil {
+		return errors.New("pgxrepl: handler is nil")
+	}
+	if x.relations == nil {
+		x.relations = map[uint32]*pglogrepl.RelationMessage{}
+	}
+	if x.registry == nil {
+		x.registry = pgtype.NewMap()
+	}
+
 	payload, err := pglogrepl.Parse(data)
 	if err != nil {
 		return err
@@ -171,9 +190,22 @@ type Row struct {
 	registry *pgtype.Map
 }
 
+// IsUnchangedToast reports whether the column at index carries pgoutput's
+// unchanged TOASTed value sentinel ('u').
+func (r *Row) IsUnchangedToast(index int) bool {
+	if r == nil || r.metadata == nil || index < 0 || index >= len(r.metadata.Columns) {
+		return false
+	}
+	return r.metadata.Columns[index].DataType == pglogrepl.TupleDataTypeToast
+}
+
 // Values implements pgx.CollectableRow.
 func (r *Row) Values() ([]any, error) {
-	values := make([]any, r.metadata.ColumnNum)
+	if r == nil || r.metadata == nil {
+		return nil, errors.New("pgxrepl: row is nil")
+	}
+
+	values := make([]any, len(r.metadata.Columns))
 	if err := r.Scan(values...); err != nil {
 		return nil, err
 	}
@@ -182,24 +214,42 @@ func (r *Row) Values() ([]any, error) {
 
 // RawValues implements pgx.CollectableRow.
 func (r *Row) RawValues() [][]byte {
-	values := make([][]byte, r.metadata.ColumnNum)
+	if r == nil || r.metadata == nil {
+		return nil
+	}
+
+	values := make([][]byte, len(r.metadata.Columns))
 	for index, column := range r.metadata.Columns {
-		values[index] = column.Data
+		switch column.DataType {
+		case pglogrepl.TupleDataTypeNull, pglogrepl.TupleDataTypeToast:
+			values[index] = nil
+		default:
+			values[index] = column.Data
+		}
 	}
 	return values
 }
 
 // FieldDescriptions implements pgx.CollectableRow.
 func (r *Row) FieldDescriptions() []pgconn.FieldDescription {
-	fields := make([]pgconn.FieldDescription, 0, len(r.metadata.Columns))
-	for index := range r.metadata.Columns {
+	if r == nil || r.metadata == nil || r.relation == nil {
+		return nil
+	}
+
+	n := min(len(r.metadata.Columns), len(r.relation.Columns))
+	fields := make([]pgconn.FieldDescription, 0, n)
+	for index := 0; index < n; index++ {
 		column := r.relation.Columns[index]
+		format := int16(pgtype.TextFormatCode)
+		if r.metadata.Columns[index].DataType == pglogrepl.TupleDataTypeBinary {
+			format = pgtype.BinaryFormatCode
+		}
 		fields = append(fields, pgconn.FieldDescription{
 			Name:         column.Name,
 			DataTypeOID:  column.DataType,
 			TypeModifier: column.TypeModifier,
 			TableOID:     r.relation.RelationID,
-			Format:       pgtype.TextFormatCode,
+			Format:       format,
 		})
 	}
 	return fields
@@ -207,5 +257,19 @@ func (r *Row) FieldDescriptions() []pgconn.FieldDescription {
 
 // Scan implements pgx.CollectableRow.
 func (r *Row) Scan(values ...any) error {
+	if r == nil || r.metadata == nil {
+		return errors.New("pgxrepl: row is nil")
+	}
+
+	for index, column := range r.metadata.Columns {
+		if column.DataType == pglogrepl.TupleDataTypeToast {
+			name := ""
+			if r.relation != nil && index < len(r.relation.Columns) {
+				name = r.relation.Columns[index].Name
+			}
+			return fmt.Errorf("%w: column %q (index %d)", ErrUnchangedToast, name, index)
+		}
+	}
+
 	return pgx.ScanRow(r.registry, r.FieldDescriptions(), r.RawValues(), values...)
 }

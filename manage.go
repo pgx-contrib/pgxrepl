@@ -2,6 +2,7 @@ package pgxrepl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -13,6 +14,13 @@ import (
 // CreateSlot creates a logical replication slot with the pgoutput plugin.
 // It is safe to call only against a connection opened in replication mode.
 func CreateSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
+	if conn == nil {
+		return errors.New("pgxrepl: connection is nil")
+	}
+	if name == "" {
+		return errors.New("pgxrepl: slot name is empty")
+	}
+
 	_, err := pglogrepl.CreateReplicationSlot(
 		ctx,
 		conn,
@@ -25,6 +33,13 @@ func CreateSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 
 // DropSlot drops a replication slot.
 func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
+	if conn == nil {
+		return errors.New("pgxrepl: connection is nil")
+	}
+	if name == "" {
+		return errors.New("pgxrepl: slot name is empty")
+	}
+
 	return pglogrepl.DropReplicationSlot(
 		ctx,
 		conn,
@@ -37,6 +52,13 @@ func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 // is empty, the publication is created FOR ALL TABLES. Use a regular (not
 // replication-mode) connection.
 func CreatePublication(ctx context.Context, conn *pgconn.PgConn, name string, tables []pgx.Identifier) error {
+	if conn == nil {
+		return errors.New("pgxrepl: connection is nil")
+	}
+	if name == "" {
+		return errors.New("pgxrepl: publication name is empty")
+	}
+
 	var sql string
 	if len(tables) == 0 {
 		sql = fmt.Sprintf("CREATE PUBLICATION %s FOR ALL TABLES", pgx.Identifier{name}.Sanitize())
@@ -52,6 +74,13 @@ func CreatePublication(ctx context.Context, conn *pgconn.PgConn, name string, ta
 
 // DropPublication drops a publication if it exists.
 func DropPublication(ctx context.Context, conn *pgconn.PgConn, name string) error {
+	if conn == nil {
+		return errors.New("pgxrepl: connection is nil")
+	}
+	if name == "" {
+		return errors.New("pgxrepl: publication name is empty")
+	}
+
 	sql := fmt.Sprintf("DROP PUBLICATION IF EXISTS %s", pgx.Identifier{name}.Sanitize())
 	return conn.Exec(ctx, sql).Close()
 }

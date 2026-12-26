@@ -2,6 +2,7 @@ package pgxrepl
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -29,6 +30,22 @@ type Broker struct {
 
 // Run blocks until ctx is canceled or a handler/connection error occurs.
 func (x *Broker) Run(ctx context.Context) error {
+	if x == nil {
+		return errors.New("pgxrepl: broker is nil")
+	}
+	if x.Conn == nil {
+		return errors.New("pgxrepl: replication connection is nil")
+	}
+	if x.Handler == nil {
+		return errors.New("pgxrepl: handler is nil")
+	}
+	if x.Slot == "" {
+		return errors.New("pgxrepl: slot name is empty")
+	}
+	if x.Publication == "" {
+		return errors.New("pgxrepl: publication name is empty")
+	}
+
 	ack := &ackingHandler{Handler: x.Handler}
 
 	collector := &Collector{
@@ -64,7 +81,7 @@ func (x *Broker) Run(ctx context.Context) error {
 		}
 
 		payload, ok := message.(*pgproto3.CopyData)
-		if !ok {
+		if !ok || len(payload.Data) == 0 {
 			continue
 		}
 
