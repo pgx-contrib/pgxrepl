@@ -1,4 +1,4 @@
-package pgxrepl_test
+package pgxcdc_test
 
 import (
 	"context"
@@ -8,14 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/pgx-contrib/pgxrepl"
+	"github.com/pgx-contrib/pgxcdc"
 )
 
 type insertPrinter struct {
-	pgxrepl.NoopHandler
+	pgxcdc.NoopHandler
 }
 
-func (insertPrinter) HandleInsert(_ context.Context, op *pgxrepl.InsertOperation) error {
+func (insertPrinter) HandleInsert(_ context.Context, op *pgxcdc.InsertOperation) error {
 	var id int
 	var name string
 	if err := op.NewRow.Scan(&id, &name); err != nil {
@@ -40,7 +40,7 @@ func ExampleNewBroker() {
 	}
 	defer normal.Close(ctx)
 
-	if err := pgxrepl.CreatePublication(ctx, normal, "users_pub", []pgx.Identifier{{"public", "users"}}); err != nil {
+	if err := pgxcdc.CreatePublication(ctx, normal, "users_pub", []pgx.Identifier{{"public", "users"}}); err != nil {
 		panic(err)
 	}
 
@@ -56,16 +56,16 @@ func ExampleNewBroker() {
 	}
 	defer repl.Close(ctx)
 
-	if err := pgxrepl.CreateSlot(ctx, repl, "users_slot"); err != nil {
+	if err := pgxcdc.CreateSlot(ctx, repl, "users_slot"); err != nil {
 		panic(err)
 	}
 
-	broker := pgxrepl.NewBroker(
+	broker := pgxcdc.NewBroker(
 		repl,
 		insertPrinter{},
-		pgxrepl.WithSlot("users_slot"),
-		pgxrepl.WithPublication("users_pub"),
-		pgxrepl.WithStatusInterval(10*time.Second),
+		pgxcdc.WithSlot("users_slot"),
+		pgxcdc.WithPublication("users_pub"),
+		pgxcdc.WithStatusInterval(10*time.Second),
 	)
 	if err := broker.Run(ctx); err != nil {
 		panic(err)

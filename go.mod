@@ -1,4 +1,4 @@
-module github.com/pgx-contrib/pgxrepl
+module github.com/pgx-contrib/pgxcdc
 
 go 1.26.7
 

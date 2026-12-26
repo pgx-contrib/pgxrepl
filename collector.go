@@ -1,4 +1,4 @@
-package pgxrepl
+package pgxcdc
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 // ErrUnchangedToast is returned by Row.Scan and Row.Values when a column
 // carries pgoutput's unchanged TOASTed sentinel ('u'), preventing it from
 // being silently decoded as SQL NULL.
-var ErrUnchangedToast = errors.New("pgxrepl: column is an unchanged TOASTed value")
+var ErrUnchangedToast = errors.New("pgxcdc: column is an unchanged TOASTed value")
 
 // Handler receives decoded replication events. Every method is called in
 // WAL order on a single goroutine. Returning a non-nil error aborts the
@@ -109,10 +109,10 @@ type Collector struct {
 // Collect parses a WAL payload and dispatches to the handler.
 func (x *Collector) Collect(ctx context.Context, data []byte) error {
 	if x == nil {
-		return errors.New("pgxrepl: collector is nil")
+		return errors.New("pgxcdc: collector is nil")
 	}
 	if x.handler == nil {
-		return errors.New("pgxrepl: handler is nil")
+		return errors.New("pgxcdc: handler is nil")
 	}
 	if x.relations == nil {
 		x.relations = map[uint32]*pglogrepl.RelationMessage{}
@@ -189,7 +189,7 @@ func (x *Collector) Collect(ctx context.Context, data []byte) error {
 		if x.ignoreUnknownMessages {
 			return nil
 		}
-		return fmt.Errorf("pgxrepl: unsupported pgoutput message: %T", m)
+		return fmt.Errorf("pgxcdc: unsupported pgoutput message: %T", m)
 	}
 
 	return nil
@@ -198,7 +198,7 @@ func (x *Collector) Collect(ctx context.Context, data []byte) error {
 func (x *Collector) relation(id uint32) (*pglogrepl.RelationMessage, error) {
 	relation, ok := x.relations[id]
 	if !ok {
-		return nil, fmt.Errorf("pgxrepl: relation %d not found", id)
+		return nil, fmt.Errorf("pgxcdc: relation %d not found", id)
 	}
 	return relation, nil
 }
@@ -232,7 +232,7 @@ func (r *Row) IsUnchangedToast(index int) bool {
 // Values implements pgx.CollectableRow.
 func (r *Row) Values() ([]any, error) {
 	if r == nil || r.metadata == nil {
-		return nil, errors.New("pgxrepl: row is nil")
+		return nil, errors.New("pgxcdc: row is nil")
 	}
 
 	values := make([]any, len(r.metadata.Columns))
@@ -288,7 +288,7 @@ func (r *Row) FieldDescriptions() []pgconn.FieldDescription {
 // Scan implements pgx.CollectableRow.
 func (r *Row) Scan(values ...any) error {
 	if r == nil || r.metadata == nil {
-		return errors.New("pgxrepl: row is nil")
+		return errors.New("pgxcdc: row is nil")
 	}
 
 	for index, column := range r.metadata.Columns {
