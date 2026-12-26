@@ -1,9 +1,9 @@
-# pgxrepl
+# pgxcdc
 
-[![CI](https://github.com/pgx-contrib/pgxrepl/actions/workflows/ci.yml/badge.svg)](https://github.com/pgx-contrib/pgxrepl/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/pgx-contrib/pgxrepl)](https://github.com/pgx-contrib/pgxrepl/releases)
-[![Go Reference](https://pkg.go.dev/badge/github.com/pgx-contrib/pgxrepl.svg)](https://pkg.go.dev/github.com/pgx-contrib/pgxrepl)
-[![License](https://img.shields.io/github/license/pgx-contrib/pgxrepl)](LICENSE)
+[![CI](https://github.com/pgx-contrib/pgxcdc/actions/workflows/ci.yml/badge.svg)](https://github.com/pgx-contrib/pgxcdc/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/pgx-contrib/pgxcdc)](https://github.com/pgx-contrib/pgxcdc/releases)
+[![Go Reference](https://pkg.go.dev/badge/github.com/pgx-contrib/pgxcdc.svg)](https://pkg.go.dev/github.com/pgx-contrib/pgxcdc)
+[![License](https://img.shields.io/github/license/pgx-contrib/pgxcdc)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![pgx Version](https://img.shields.io/badge/pgx-v5-blue)](https://github.com/jackc/pgx)
 
@@ -19,7 +19,7 @@ Logical replication consumer for [pgx v5](https://github.com/jackc/pgx).
 ## Installation
 
 ```bash
-go get github.com/pgx-contrib/pgxrepl
+go get github.com/pgx-contrib/pgxcdc
 ```
 
 Your Postgres server must be configured with `wal_level=logical`.
@@ -35,14 +35,14 @@ import (
 
     "github.com/jackc/pgx/v5"
     "github.com/jackc/pgx/v5/pgconn"
-    "github.com/pgx-contrib/pgxrepl"
+    "github.com/pgx-contrib/pgxcdc"
 )
 
 type Logger struct {
-    pgxrepl.NoopHandler
+    pgxcdc.NoopHandler
 }
 
-func (Logger) HandleInsert(ctx context.Context, op *pgxrepl.InsertOperation) error {
+func (Logger) HandleInsert(ctx context.Context, op *pgxcdc.InsertOperation) error {
     var id int
     var name string
     if err := op.NewRow.Scan(&id, &name); err != nil {
@@ -59,7 +59,7 @@ func main() {
     // 1. Create a publication on a normal connection.
     normal, err := pgconn.Connect(ctx, dsn)
     must(err)
-    must(pgxrepl.CreatePublication(ctx, normal, "users_pub", []pgx.Identifier{{"public", "users"}}))
+    must(pgxcdc.CreatePublication(ctx, normal, "users_pub", []pgx.Identifier{{"public", "users"}}))
     must(normal.Close(ctx))
 
     // 2. Create a slot on a replication connection.
@@ -68,14 +68,14 @@ func main() {
     cfg.RuntimeParams["replication"] = "database"
     repl, err := pgconn.ConnectConfig(ctx, cfg)
     must(err)
-    must(pgxrepl.CreateSlot(ctx, repl, "users_slot"))
+    must(pgxcdc.CreateSlot(ctx, repl, "users_slot"))
 
     // 3. Run the broker.
-    broker := pgxrepl.NewBroker(
+    broker := pgxcdc.NewBroker(
         repl,
         Logger{},
-        pgxrepl.WithSlot("users_slot"),
-        pgxrepl.WithPublication("users_pub"),
+        pgxcdc.WithSlot("users_slot"),
+        pgxcdc.WithPublication("users_pub"),
     )
     must(broker.Run(ctx))
 }
@@ -85,7 +85,7 @@ func must(err error) { if err != nil { panic(err) } }
 
 ## Non-goals
 
-pgxrepl deliberately stays narrow. The following pgoutput features are not handled, and there are no plans to add them:
+pgxcdc deliberately stays narrow. The following pgoutput features are not handled, and there are no plans to add them:
 
 - Streaming in-progress transactions (`StreamStart` / `StreamStop` / `StreamCommit` / `StreamAbort`)
 - `Origin`, `Type`, and `LogicalDecodingMessage` events
@@ -101,7 +101,7 @@ Open in VS Code with the Dev Containers extension. The environment provides Go,
 Nix, and a PostgreSQL 18 instance started with `wal_level=logical`.
 
 ```
-PGX_DATABASE_URL=postgres://vscode@postgres:5432/pgxrepl?sslmode=disable
+PGX_DATABASE_URL=postgres://vscode@postgres:5432/pgxcdc?sslmode=disable
 ```
 
 ### Nix
@@ -118,7 +118,7 @@ go tool ginkgo run -r
 go tool ginkgo run -r
 
 # With integration tests
-export PGX_DATABASE_URL="postgres://localhost/pgxrepl?sslmode=disable"
+export PGX_DATABASE_URL="postgres://localhost/pgxcdc?sslmode=disable"
 go tool ginkgo run -r
 ```
 

@@ -8,7 +8,7 @@ services:
     image: postgres:18-bookworm
     restart: unless-stopped
     environment:
-      POSTGRES_DB: pgxrepl
+      POSTGRES_DB: pgxcdc
       POSTGRES_USER: vscode
       POSTGRES_HOST_AUTH_METHOD: trust
     command:
@@ -20,7 +20,7 @@ services:
       - -c
       - max_wal_senders=10
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U vscode"]
       interval: 5s
       timeout: 5s
       retries: 5

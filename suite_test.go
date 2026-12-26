@@ -1,4 +1,4 @@
-package pgxrepl_test
+package pgxcdc_test
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-func TestPgxrepl(t *testing.T) {
+func TestPgxcdc(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "pgxrepl Suite")
+	RunSpecs(t, "pgxcdc Suite")
 }

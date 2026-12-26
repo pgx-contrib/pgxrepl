@@ -1,4 +1,4 @@
-package pgxrepl_test
+package pgxcdc_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/pgx-contrib/pgxrepl"
+	"github.com/pgx-contrib/pgxcdc"
 )
 
 var _ = Describe("Broker", Ordered, func() {
@@ -60,20 +60,20 @@ var _ = Describe("Broker", Ordered, func() {
 		Expect(err).To(Succeed())
 
 		withPgConn(ctx, pool, func(c *pgconn.PgConn) {
-			Expect(pgxrepl.CreatePublication(ctx, c, suite, []pgx.Identifier{{suite}})).To(Succeed())
+			Expect(pgxcdc.CreatePublication(ctx, c, suite, []pgx.Identifier{{suite}})).To(Succeed())
 		})
 
 		repl := mustReplConn(ctx, dsn)
-		Expect(pgxrepl.CreateSlot(ctx, repl, suite)).To(Succeed())
+		Expect(pgxcdc.CreateSlot(ctx, repl, suite)).To(Succeed())
 		Expect(repl.Close(ctx)).To(Succeed())
 	})
 
 	AfterEach(func() {
 		withPgConn(ctx, pool, func(c *pgconn.PgConn) {
-			_ = pgxrepl.DropPublication(ctx, c, suite)
+			_ = pgxcdc.DropPublication(ctx, c, suite)
 		})
 		repl := mustReplConn(ctx, dsn)
-		_ = pgxrepl.DropSlot(ctx, repl, suite)
+		_ = pgxcdc.DropSlot(ctx, repl, suite)
 		_ = repl.Close(ctx)
 		_, _ = pool.Exec(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, suite))
 	})
@@ -122,7 +122,7 @@ var _ = Describe("Broker", Ordered, func() {
 		boom := errors.New("boom")
 		var seen int
 		failHandler := newRecorder(func(op any) error {
-			if _, ok := op.(*pgxrepl.InsertOperation); ok {
+			if _, ok := op.(*pgxcdc.InsertOperation); ok {
 				seen++
 				if seen == 2 {
 					return boom
@@ -173,41 +173,41 @@ func (r *recorder) kinds() []string {
 	out := make([]string, 0, len(r.events))
 	for _, e := range r.events {
 		switch e.(type) {
-		case *pgxrepl.BeginOperation:
+		case *pgxcdc.BeginOperation:
 			out = append(out, "begin")
-		case *pgxrepl.CommitOperation:
+		case *pgxcdc.CommitOperation:
 			out = append(out, "commit")
-		case *pgxrepl.InsertOperation:
+		case *pgxcdc.InsertOperation:
 			out = append(out, "insert")
-		case *pgxrepl.UpdateOperation:
+		case *pgxcdc.UpdateOperation:
 			out = append(out, "update")
-		case *pgxrepl.DeleteOperation:
+		case *pgxcdc.DeleteOperation:
 			out = append(out, "delete")
-		case *pgxrepl.TruncateOperation:
+		case *pgxcdc.TruncateOperation:
 			out = append(out, "truncate")
 		}
 	}
 	return out
 }
 
-func (r *recorder) inserts() []*pgxrepl.InsertOperation {
+func (r *recorder) inserts() []*pgxcdc.InsertOperation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []*pgxrepl.InsertOperation
+	var out []*pgxcdc.InsertOperation
 	for _, e := range r.events {
-		if op, ok := e.(*pgxrepl.InsertOperation); ok {
+		if op, ok := e.(*pgxcdc.InsertOperation); ok {
 			out = append(out, op)
 		}
 	}
 	return out
 }
 
-func (r *recorder) HandleBegin(_ context.Context, op *pgxrepl.BeginOperation) error       { return r.record(op) }
-func (r *recorder) HandleCommit(_ context.Context, op *pgxrepl.CommitOperation) error     { return r.record(op) }
-func (r *recorder) HandleInsert(_ context.Context, op *pgxrepl.InsertOperation) error     { return r.record(op) }
-func (r *recorder) HandleUpdate(_ context.Context, op *pgxrepl.UpdateOperation) error     { return r.record(op) }
-func (r *recorder) HandleDelete(_ context.Context, op *pgxrepl.DeleteOperation) error     { return r.record(op) }
-func (r *recorder) HandleTruncate(_ context.Context, op *pgxrepl.TruncateOperation) error { return r.record(op) }
+func (r *recorder) HandleBegin(_ context.Context, op *pgxcdc.BeginOperation) error       { return r.record(op) }
+func (r *recorder) HandleCommit(_ context.Context, op *pgxcdc.CommitOperation) error     { return r.record(op) }
+func (r *recorder) HandleInsert(_ context.Context, op *pgxcdc.InsertOperation) error     { return r.record(op) }
+func (r *recorder) HandleUpdate(_ context.Context, op *pgxcdc.UpdateOperation) error     { return r.record(op) }
+func (r *recorder) HandleDelete(_ context.Context, op *pgxcdc.DeleteOperation) error     { return r.record(op) }
+func (r *recorder) HandleTruncate(_ context.Context, op *pgxcdc.TruncateOperation) error { return r.record(op) }
 
 func replConfig(dsn string) *pgconn.Config {
 	cfg, err := pgconn.ParseConfig(dsn)
@@ -238,10 +238,10 @@ func mustExec(ctx context.Context, pool *pgxpool.Pool, sql string) {
 }
 
 // startBroker runs a Broker in a goroutine until stop() is called.
-func startBroker(parent context.Context, dsn, name string, h pgxrepl.Handler) (stop func()) {
+func startBroker(parent context.Context, dsn, name string, h pgxcdc.Handler) (stop func()) {
 	ctx, cancel := context.WithCancel(parent)
 	conn := mustReplConn(ctx, dsn)
-	b := pgxrepl.NewBroker(conn, h, pgxrepl.WithSlot(name), pgxrepl.WithPublication(name))
+	b := pgxcdc.NewBroker(conn, h, pgxcdc.WithSlot(name), pgxcdc.WithPublication(name))
 	done := make(chan struct{})
 	go func() {
 		_ = b.Run(ctx)
@@ -255,7 +255,7 @@ func startBroker(parent context.Context, dsn, name string, h pgxrepl.Handler) (s
 }
 
 // runBrokerFor runs a Broker until timeout, returning the first error.
-func runBrokerFor(parent context.Context, dsn, name string, h pgxrepl.Handler, timeout time.Duration) error {
+func runBrokerFor(parent context.Context, dsn, name string, h pgxcdc.Handler, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	conn, err := pgconn.ConnectConfig(ctx, replConfig(dsn))
@@ -263,6 +263,6 @@ func runBrokerFor(parent context.Context, dsn, name string, h pgxrepl.Handler, t
 		return err
 	}
 	defer conn.Close(context.Background())
-	b := pgxrepl.NewBroker(conn, h, pgxrepl.WithSlot(name), pgxrepl.WithPublication(name))
+	b := pgxcdc.NewBroker(conn, h, pgxcdc.WithSlot(name), pgxcdc.WithPublication(name))
 	return b.Run(ctx)
 }

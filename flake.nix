@@ -1,5 +1,5 @@
 {
-  description = "pgxrepl — logical replication consumer for pgx";
+  description = "pgxcdc — logical replication consumer for pgx";
 
   nixConfig = {
     extra-substituters = [ "https://ralch.cachix.org" ];
@@ -15,7 +15,7 @@
       let pkgs = nixpkgs.legacyPackages.${system};
       in {
         devShells.default = pkgs.mkShell {
-          name = "pgxrepl";
+          name = "pgxcdc";
           packages = [ devcontainer-env.packages.${system}.default pkgs.go ];
         };
       }

@@ -1,4 +1,4 @@
-package pgxrepl
+package pgxcdc
 
 import (
 	"context"
@@ -15,10 +15,10 @@ import (
 // It is safe to call only against a connection opened in replication mode.
 func CreateSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 	if conn == nil {
-		return errors.New("pgxrepl: connection is nil")
+		return errors.New("pgxcdc: connection is nil")
 	}
 	if name == "" {
-		return errors.New("pgxrepl: slot name is empty")
+		return errors.New("pgxcdc: slot name is empty")
 	}
 
 	_, err := pglogrepl.CreateReplicationSlot(
@@ -35,10 +35,10 @@ func CreateSlot(ctx context.Context, conn *pgconn.PgConn, name string) error {
 // inactive; pass [WithWait](false) to fail immediately if the slot is active.
 func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string, opts ...DropSlotOption) error {
 	if conn == nil {
-		return errors.New("pgxrepl: connection is nil")
+		return errors.New("pgxcdc: connection is nil")
 	}
 	if name == "" {
-		return errors.New("pgxrepl: slot name is empty")
+		return errors.New("pgxcdc: slot name is empty")
 	}
 
 	cfg := newDropSlotConfig(opts...)
@@ -56,10 +56,10 @@ func DropSlot(ctx context.Context, conn *pgconn.PgConn, name string, opts ...Dro
 // replication-mode) connection.
 func CreatePublication(ctx context.Context, conn *pgconn.PgConn, name string, tables []pgx.Identifier) error {
 	if conn == nil {
-		return errors.New("pgxrepl: connection is nil")
+		return errors.New("pgxcdc: connection is nil")
 	}
 	if name == "" {
-		return errors.New("pgxrepl: publication name is empty")
+		return errors.New("pgxcdc: publication name is empty")
 	}
 
 	var sql string
@@ -78,10 +78,10 @@ func CreatePublication(ctx context.Context, conn *pgconn.PgConn, name string, ta
 // DropPublication drops a publication if it exists.
 func DropPublication(ctx context.Context, conn *pgconn.PgConn, name string) error {
 	if conn == nil {
-		return errors.New("pgxrepl: connection is nil")
+		return errors.New("pgxcdc: connection is nil")
 	}
 	if name == "" {
-		return errors.New("pgxrepl: publication name is empty")
+		return errors.New("pgxcdc: publication name is empty")
 	}
 
 	sql := fmt.Sprintf("DROP PUBLICATION IF EXISTS %s", pgx.Identifier{name}.Sanitize())

@@ -1,4 +1,4 @@
-package pgxrepl
+package pgxcdc
 
 import (
 	"log/slog"

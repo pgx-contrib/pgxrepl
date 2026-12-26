@@ -1,6 +1,6 @@
-// Package pgxrepl provides a logical replication consumer for pgx v5 using the
+// Package pgxcdc provides a logical replication consumer for pgx v5 using the
 // PostgreSQL pgoutput protocol.
-package pgxrepl
+package pgxcdc
 
 import (
 	"context"
@@ -44,21 +44,21 @@ func (x *Broker) cfg() *config {
 // Run blocks until ctx is canceled or a handler/connection error occurs.
 func (x *Broker) Run(ctx context.Context) error {
 	if x == nil {
-		return errors.New("pgxrepl: broker is nil")
+		return errors.New("pgxcdc: broker is nil")
 	}
 	if x.conn == nil {
-		return errors.New("pgxrepl: replication connection is nil")
+		return errors.New("pgxcdc: replication connection is nil")
 	}
 	if x.handler == nil {
-		return errors.New("pgxrepl: handler is nil")
+		return errors.New("pgxcdc: handler is nil")
 	}
 
 	cfg := x.cfg()
 	if cfg.slot == "" {
-		return errors.New("pgxrepl: slot name is empty")
+		return errors.New("pgxcdc: slot name is empty")
 	}
 	if cfg.publication == "" {
-		return errors.New("pgxrepl: publication name is empty")
+		return errors.New("pgxcdc: publication name is empty")
 	}
 
 	ack := &ackingHandler{Handler: x.handler}
@@ -83,7 +83,7 @@ func (x *Broker) Run(ctx context.Context) error {
 	}
 
 	if cfg.logger != nil {
-		cfg.logger.InfoContext(ctx, "pgxrepl: started logical replication",
+		cfg.logger.InfoContext(ctx, "pgxcdc: started logical replication",
 			"slot", cfg.slot,
 			"publication", cfg.publication,
 			"proto_version", cfg.protoVersion,

@@ -1,4 +1,4 @@
-package pgxrepl
+package pgxcdc
 
 import (
 	"context"
@@ -34,13 +34,13 @@ func publicationArg(publication string) string {
 // slot's confirmed flush position) for the given slot and publication.
 func (x *Connector) Start(ctx context.Context, slot, publication string) error {
 	if x == nil || x.conn == nil {
-		return errors.New("pgxrepl: replication connection is nil")
+		return errors.New("pgxcdc: replication connection is nil")
 	}
 	if slot == "" {
-		return errors.New("pgxrepl: slot name is empty")
+		return errors.New("pgxcdc: slot name is empty")
 	}
 	if publication == "" {
-		return errors.New("pgxrepl: publication name is empty")
+		return errors.New("pgxcdc: publication name is empty")
 	}
 
 	protoVersion := x.protoVersion
@@ -69,7 +69,7 @@ func (x *Connector) Start(ctx context.Context, slot, publication string) error {
 // Status sends a StandbyStatusUpdate when the keepalive deadline passes.
 func (x *Connector) Status(ctx context.Context) error {
 	if x == nil || x.conn == nil {
-		return errors.New("pgxrepl: replication connection is nil")
+		return errors.New("pgxcdc: replication connection is nil")
 	}
 
 	if time.Now().After(x.deadline) {
@@ -108,7 +108,7 @@ func (x *Connector) Ack(lsn pglogrepl.LSN) {
 // when one has been scheduled.
 func (x *Connector) Receive(ctx context.Context) (pgproto3.BackendMessage, error) {
 	if x == nil || x.conn == nil {
-		return nil, errors.New("pgxrepl: replication connection is nil")
+		return nil, errors.New("pgxcdc: replication connection is nil")
 	}
 
 	if !x.deadline.IsZero() {

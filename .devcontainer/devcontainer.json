@@ -1,10 +1,10 @@
 {
-  "name": "pgxrepl",
+  "name": "pgxcdc",
   "service": "workspace",
   "dockerComposeFile": "docker-compose.yml",
   "workspaceFolder": "/home/vscode/workspace",
   "containerEnv": {
-    "PGX_DATABASE_URL": "postgres://vscode@postgres:5432/pgxrepl?sslmode=disable"
+    "PGX_DATABASE_URL": "postgres://vscode@postgres:5432/pgxcdc?sslmode=disable"
   },
   "mounts": [
     "source=${localWorkspaceFolderBasename}-nix,target=/nix,type=volume",
